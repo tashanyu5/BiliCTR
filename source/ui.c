@@ -109,7 +109,6 @@ static void atlas_init(void) {
 	atlas_sub_init(UI_SPR_KEY_DPAD,  97, 54, 15, 15);
 	atlas_sub_init(UI_SPR_SEEK_NORM,  2, 80, 18, 16);
 	atlas_sub_init(UI_SPR_SEEK_ACT,  24, 80, 18, 16);
-	atlas_sub_init(UI_SPR_KEY_B,     46, 80, 15, 15);
 	s_atlas_ok = true;
 }
 
@@ -865,39 +864,30 @@ int ui_list_draw(const char *title, const UiRow *rows, int n,
 		bool inrow = s_ls_lx >= LX && s_ls_lx < LX + LW &&
 		             s_ls_ly >= y && s_ls_ly < y + h &&
 		             s_ls_ly >= LY && s_ls_ly < LY + LH;
-		bool dis = rows[i].disabled;
 		/* 按下就更新高亮:上屏的说明要立刻跟上,不能等松手 */
 		if (touched && inrow) s_ls_focus = i;
-		if (!dis && released && inrow && s_ls_moved < 8.0f) picked = i;
-		if (dis) {
-			ui_draw_card(LX + 1.0f, y + 1.0f, LW - 2.0f, h - 2.0f,
-			             C2D_Color32(0x1C, 0x1D, 0x26, 0xFF),
-			             C2D_Color32(0x40, 0x44, 0x54, 0xFF), 0, 0.38f);
-		} else {
-			ui_theme_draw_card(LX + 1.0f, y + 1.0f, LW - 2.0f, h - 2.0f, 0.38f, (i == s_ls_focus));
-			/* 按住反馈:和 ui_button 同款白边,但按住期间一直显示 ——
-			 * 这一页要拖要滑,一帧的反馈根本看不见 */
-			if (holding && inrow && s_ls_moved < 8.0f && !s_ls_bar) {
-				ui_rect(LX, y, LW, 2, UI_COL_WHITE);
-				ui_rect(LX, y + h - 2, LW, 2, UI_COL_WHITE);
-				ui_rect(LX, y, 2, h, UI_COL_WHITE);
-				ui_rect(LX + LW - 2, y, 2, h, UI_COL_WHITE);
-			}
+		if (released && inrow && s_ls_moved < 8.0f) picked = i;
+		ui_theme_draw_card(LX + 1.0f, y + 1.0f, LW - 2.0f, h - 2.0f, 0.38f, (i == s_ls_focus));
+		/* 按住反馈:和 ui_button 同款白边,但按住期间一直显示 ——
+		 * 这一页要拖要滑,一帧的反馈根本看不见 */
+		if (holding && inrow && s_ls_moved < 8.0f && !s_ls_bar) {
+			ui_rect(LX, y, LW, 2, UI_COL_WHITE);
+			ui_rect(LX, y + h - 2, LW, 2, UI_COL_WHITE);
+			ui_rect(LX, y, 2, h, UI_COL_WHITE);
+			ui_rect(LX + LW - 2, y, 2, h, UI_COL_WHITE);
 		}
 		float ty2 = y + (h - th) / 2.0f;
 		float maxw = LW - 20.0f;
-		u32 col_dis = C2D_Color32(0x60, 0x64, 0x74, 0xFF);
 		/* 动作项(value 为 NULL)右侧什么都不画。
 		 * 原来画一个 "›" —— 字体是子集化过的,那个字形不在里面,
 		 * 渲染出来是个问号。**子集字体里只能用确定收录了的字符**。 */
 		if (rows[i].value) {
 			float vw = ui_text_width(rows[i].value, UI_SHARP);
-			ui_text(LX + LW - 10 - vw, ty2, UI_SHARP,
-			        dis ? col_dis : UI_COL_ACCENT,
+			ui_text(LX + LW - 10 - vw, ty2, UI_SHARP, UI_COL_ACCENT,
 			        rows[i].value);
 			maxw -= (vw + 10.0f);
 		}
-		ui_text_clipped(LX + 10, ty2, UI_SHARP, dis ? col_dis : UI_COL_TEXT,
+		ui_text_clipped(LX + 10, ty2, UI_SHARP, UI_COL_TEXT,
 		                rows[i].name, maxw > 40.0f ? maxw : 40.0f);
 	}
 	ui_unclip();
@@ -961,57 +951,6 @@ void ui_draw_sprite(int spr_id, float x, float y, float z, uint32_t tint, float 
 		C2D_DrawImageAt(img, floorf(x + 0.5f), floorf(y + 0.5f), z, &it, sx, sy);
 	} else {
 		C2D_DrawImageAt(img, floorf(x + 0.5f), floorf(y + 0.5f), z, NULL, sx, sy);
-	}
-}
-
-/* 公共 320px 底部按键提示栏(无堆分配、无 IPC,主菜单下屏与播放页共用) */
-void ui_draw_key_hints(const UiKeyHint *hints, int count, float y, float z) {
-	if (!hints || count <= 0) return;
-	if (count > 6) count = 6;
-	const float icon_gap = (count >= 5) ? 2.5f : 4.0f;
-	const float max_span = (count >= 5) ? 310.0f : 296.0f;
-	const float min_gap  = (count >= 5) ? 3.5f : 6.0f;
-	static const float scales[3] = { UI_SHARP, 0.44f, 0.40f };
-	float sc = UI_SHARP;
-	float widths[6];
-	float sum_w = 0.0f;
-	for (int si = 0; si < 3; si++) {
-		sc = scales[si];
-		sum_w = 0.0f;
-		for (int i = 0; i < count; i++) {
-			const char *lbl = hints[i].label ? hints[i].label : "";
-			widths[i] = hints[i].spr_w + icon_gap + ui_text_width(lbl, sc);
-			sum_w += widths[i];
-		}
-		if (sum_w + min_gap * (float)(count - 1) <= max_span || count < 5)
-			break;
-	}
-	float th = ui_text_height(sc);
-	float gap = (count > 1) ? ((max_span - sum_w) / (float)(count - 1)) : 0.0f;
-	if (gap < 2.0f) gap = 2.0f;
-	if (count < 5 && gap < min_gap) gap = min_gap;
-	float total_span = sum_w + gap * (float)(count - 1);
-	float bx = (320.0f - total_span) * 0.5f;
-	if (bx < 4.0f) bx = 4.0f;
-	float text_y = y + (15.0f - th) * 0.5f - 0.5f;
-	const u32 col_dis = C2D_Color32(0x60, 0x64, 0x74, 0xFF);
-	for (int i = 0; i < count; i++) {
-		int sid = hints[i].spr_id;
-		if (s_atlas_ok && sid >= 0 && sid < UI_SPR_COUNT) {
-			C2D_Image img = { &s_atlas_tex, &s_atlas_subs[sid] };
-			if (hints[i].disabled) {
-				C2D_ImageTint it;
-				C2D_AlphaImageTint(&it, 0.35f);
-				C2D_DrawImageAt(img, floorf(bx + 0.5f), floorf(y + 0.5f), z, &it, 1.0f, 1.0f);
-			} else {
-				C2D_DrawImageAt(img, floorf(bx + 0.5f), floorf(y + 0.5f), z, NULL, 1.0f, 1.0f);
-			}
-		}
-		if (hints[i].label && hints[i].label[0]) {
-			ui_text_z(bx + hints[i].spr_w + icon_gap, text_y, z, sc,
-			          hints[i].disabled ? col_dis : UI_COL_DIM, hints[i].label);
-		}
-		bx += widths[i] + gap;
 	}
 }
 
