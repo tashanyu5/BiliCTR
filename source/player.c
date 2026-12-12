@@ -255,10 +255,12 @@ static int s_mvd_dbg = 0;
 static bool s_pref_danmaku = true;
 static bool s_pref_force_sw = false;
 static bool s_pref_auto_next_fav = true;
+static bool s_has_playlist = false;
 static bool (*s_auto_next_cb)(char *title_out, size_t n) = NULL;
 static bool s_auto_next_go = false;
 
 bool player_auto_next_fav(void) { return s_pref_auto_next_fav; }
+void player_set_has_playlist(bool on) { s_has_playlist = on; }
 void player_set_auto_next_cb(bool (*cb)(char *title_out, size_t n)) { s_auto_next_cb = cb; }
 bool player_take_auto_next(void) { bool v = s_auto_next_go; s_auto_next_go = false; return v; }
 /* HOME 挂起请求(APT 钩子置位,渲染循环消费)。
@@ -1852,17 +1854,19 @@ static bool sw_decode(Player *p, AVPacket *pkt, double *pts_out) {
 	}
 
 	if (++s_sw_frames >= 60) {
-		/* 单位:0.1ms。整数运算,别在解码线程上碰浮点格式化 */
-		ui_trace("软解 60 帧均: 解码 %lu.%lums 转换 %lu.%lums 等邮箱 %lu.%lums "
-		         "[%s] (%dx%d→%dx%d)",
-		         (unsigned long)(s_sw_dec_t / 60 / 268112),
-		         (unsigned long)(s_sw_dec_t / 60 / 26811 % 10),
-		         (unsigned long)(s_sw_sws_t / 60 / 268112),
-		         (unsigned long)(s_sw_sws_t / 60 / 26811 % 10),
-		         (unsigned long)(s_mb_wait_t / 60 / 268112),
-		         (unsigned long)(s_mb_wait_t / 60 / 26811 % 10),
-		         p->y2r_ok ? "y2r/流水线" : "sws",
-		         p->vw, p->vh, p->ow, p->oh);
+		/* 仅调试台开启时记录 60 帧软解统计,避免正常播放每 2 秒触发 SD 卡 trace 写盘 */
+		if (ui_console_active()) {
+			ui_trace("软解 60 帧均: 解码 %lu.%lums 转换 %lu.%lums 等邮箱 %lu.%lums "
+			         "[%s] (%dx%d→%dx%d)",
+			         (unsigned long)(s_sw_dec_t / 60 / 268112),
+			         (unsigned long)(s_sw_dec_t / 60 / 26811 % 10),
+			         (unsigned long)(s_sw_sws_t / 60 / 268112),
+			         (unsigned long)(s_sw_sws_t / 60 / 26811 % 10),
+			         (unsigned long)(s_mb_wait_t / 60 / 268112),
+			         (unsigned long)(s_mb_wait_t / 60 / 26811 % 10),
+			         p->y2r_ok ? "y2r/流水线" : "sws",
+			         p->vw, p->vh, p->ow, p->oh);
+		}
 		s_sw_dec_t = s_sw_sws_t = s_mb_wait_t = 0;
 		s_sw_frames = 0;
 	}
@@ -1987,7 +1991,8 @@ static void worker_main(void *arg) {
 		 * 让暂停画面立刻变成新位置的画面 */
 		if (p->pause && !p->seek_req && !need_frame) {
 			if (p->quit) break;
-			svcSleepThread(5 * 1000 * 1000LL);
+			/* 暂停态(含看评论自动暂停)休眠 20ms,大幅降低老 3DS 唤醒次数且保持恢复灵敏 */
+			svcSleepThread(20 * 1000 * 1000LL);
 			continue;
 		}
 		/* 缓冲中不歇:继续读网络、填队列 */
@@ -3204,7 +3209,23 @@ static int player_play_inner(const char *url, const char *title) {
 				if (!p->pause) do_pause = true;
 			}
 			bool want_dm_input = false;
-			if (kDown & KEY_X) p->sync_mode = !p->sync_mode;
+			bool can_autoplay = (s_pg_n > 1) || s_has_playlist;
+			if (!in_pages && !in_comments && !in_psettings && !in_countdown &&
+			    (kDown & KEY_X)) {
+				if (s_pg_n > 1 && s_pg_cur + 1 < s_pg_n) {
+					s_page_pick = s_pg_cur + 1;
+					p->quit = 1; ret = 0;
+					break;
+				} else if (s_has_playlist && s_auto_next_cb &&
+				           s_auto_next_cb(cd_title, sizeof(cd_title))) {
+					s_auto_next_go = true;
+					p->quit = 1; ret = 0;
+					break;
+				} else {
+					snprintf(s_toast, sizeof(s_toast), "已是最后一集");
+					s_toast_until = osGetTime() + 2500;
+				}
+			}
 			if (!in_pages && !in_comments && !in_psettings && !in_countdown &&
 			    p->duration > 0.5 && !p->seek_req &&
 			    (kDown & (KEY_DLEFT | KEY_DRIGHT))) {
@@ -3660,27 +3681,27 @@ static int player_play_inner(const char *url, const char *title) {
 					break;
 				case PS_SUB:
 					s_pref_sub = !s_pref_sub;
-					settings_set("sub", s_pref_sub);
+					settings_set_deferred("sub", s_pref_sub);
 					break;
 				case PS_DMSZ:
 					s_dm_size = (s_dm_size + 1) % 3;
-					settings_set("dm_size", s_dm_size);
+					settings_set_deferred("dm_size", s_dm_size);
 					dm_set_size(s_dm_size);
 					dm_set_area(s_dm_area);   /* 行数依赖字号,重算一次 */
 					break;
 				case PS_SUBSZ:
 					s_sub_size = (s_sub_size + 1) % 3;
-					settings_set("sub_size", s_sub_size);
+					settings_set_deferred("sub_size", s_sub_size);
 					sub_set_size(s_sub_size);
 					break;
 				case PS_ASPECT:
 					s_pref_aspect = (s_pref_aspect + 1) % ASPECT_N;
-					settings_set("aspect", s_pref_aspect);
+					settings_set_deferred("aspect", s_pref_aspect);
 					calc_output_size(p);
 					break;
 				case PS_AREA:
 					s_dm_area = (s_dm_area + 1) % 4;
-					settings_set("dm_area", s_dm_area);
+					settings_set_deferred("dm_area", s_dm_area);
 					dm_set_area(s_dm_area);
 					break;
 				case PS_DMOP: {
@@ -3693,14 +3714,14 @@ static int player_play_inner(const char *url, const char *title) {
 						}
 					}
 					s_dm_opacity = next_op;
-					settings_set("dm_opacity", s_dm_opacity);
+					settings_set_deferred("dm_opacity", s_dm_opacity);
 					dm_set_opacity(s_dm_opacity);
 					break;
 				}
 				case PS_SYNC:  p->sync_mode = !p->sync_mode; break;
 				case PS_AUTONEXT:
 					s_pref_auto_next_fav = !s_pref_auto_next_fav;
-					settings_set("auto_next_fav", s_pref_auto_next_fav);
+					settings_set_deferred("auto_next_fav", s_pref_auto_next_fav);
 					break;
 				case PS_DEBUG: want_console = true; break;
 				case PS_BACK:  in_psettings = false; break;
@@ -3751,9 +3772,21 @@ static int player_play_inner(const char *url, const char *title) {
 						ui_text_z(14.0f, 7.0f, 0.50f, UI_SHARP, UI_COL_WHITE, disp_title);
 					}
 				}
-				ui_text_z(248, 7, 0.50f, UI_SHARP,
-				          s_pref_auto_next_fav ? UI_COL_ACCENT : UI_COL_DIM,
-				          s_pref_auto_next_fav ? "连播:开" : "连播:关");
+				{
+					const u32 col_disabled = C2D_Color32(0x60, 0x64, 0x74, 0xFF);
+					if (can_autoplay) {
+						if (btn_touch && tp.px >= 244 && tp.px < 312 &&
+						    tp.py >= 4 && tp.py < 26) {
+							s_pref_auto_next_fav = !s_pref_auto_next_fav;
+							settings_set_deferred("auto_next_fav", s_pref_auto_next_fav);
+						}
+						ui_text_z(248, 7, 0.50f, UI_SHARP,
+						          s_pref_auto_next_fav ? UI_COL_ACCENT : UI_COL_DIM,
+						          s_pref_auto_next_fav ? "连播:开" : "连播:关");
+					} else {
+						ui_text_z(248, 7, 0.50f, UI_SHARP, col_disabled, "连播:关");
+					}
+				}
 
 				char tbuf[80];
 				double shown_pos = dragging ? drag_pos
@@ -3874,7 +3907,7 @@ static int player_play_inner(const char *url, const char *title) {
 				                    s_pref_danmaku ? "弹幕:开" : "弹幕:关",
 				                    btn_touch, tp.px, tp.py)) {
 					s_pref_danmaku = !s_pref_danmaku;
-					settings_set("danmaku", s_pref_danmaku);
+					settings_set_deferred("danmaku", s_pref_danmaku);
 				}
 				if (player_card_btn(112, 100, 96, 40, "发弹幕",
 				                    btn_touch, tp.px, tp.py))
@@ -3882,10 +3915,20 @@ static int player_play_inner(const char *url, const char *title) {
 				if (player_card_btn(214, 100, 96, 40, "评论",
 				                    btn_touch, tp.px, tp.py)) {
 					in_comments = true;
+					if (!p->pause) do_pause = true;
 					if (s_meta_aid && comment_count() == 0 && !comment_loading())
 						comment_load_async(s_meta_aid, 1);
 				}
-				ui_text(10, 208, UI_SHARP, UI_COL_DIM, "A 暂停  B 返回  左右键 ±10s  X 同步");
+				{
+					bool has_next_ep = (s_pg_n > 1 && s_pg_cur + 1 < s_pg_n) || s_has_playlist;
+					const UiKeyHint hints[4] = {
+						{ UI_SPR_KEY_A,    15.0f, p->pause ? "播放" : "暂停", false },
+						{ UI_SPR_KEY_B,    15.0f, "返回",                    false },
+						{ UI_SPR_KEY_DPAD, 15.0f, "±10s",                   false },
+						{ UI_SPR_KEY_X,    15.0f, "下一分集",                !has_next_ep },
+					};
+					ui_draw_key_hints(hints, 4, 212.0f, 0.55f);
+				}
 			}
 			ui_end();
 
@@ -3995,7 +4038,7 @@ static int player_play_inner(const char *url, const char *title) {
 				ret = p->ret;
 				if (ret == 0 && p->dbg_eof != 0 && s_page_pick < 0 &&
 				    !(s_pg_n > 1 && s_pg_cur + 1 < s_pg_n) &&
-				    s_pref_auto_next_fav && s_auto_next_cb &&
+				    can_autoplay && s_has_playlist && s_pref_auto_next_fav && s_auto_next_cb &&
 				    !net_is_shutting_down() && !aptShouldClose() &&
 				    s_auto_next_cb(cd_title, sizeof(cd_title))) {
 					in_countdown = true;
@@ -4009,6 +4052,9 @@ static int player_play_inner(const char *url, const char *title) {
 				}
 			}
 		}
+
+		/* 退出播放时统一将播放期间修改的偏好落盘,避免播放中阻塞渲染帧 */
+		settings_flush();
 
 		/* 退出顺序很重要:先置 quit 让所有等待循环解锁,
 		 * 再停下载线程(AVIO 会立刻返回 EOF),最后 join worker */

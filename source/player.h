@@ -22,8 +22,9 @@ int  player_take_page_pick(void);
  * 多 P 视频据此决定要不要自动连播下一集。 */
 bool player_ended_naturally(void);
 
-/* 收藏夹自动连播开关(持久化)与下一集回调 */
+/* 自动连播开关(多P/收藏夹共用,持久化)与下一集回调 */
 bool player_auto_next_fav(void);
+void player_set_has_playlist(bool on);
 void player_set_auto_next_cb(bool (*cb)(char *title_out, size_t n));
 bool player_take_auto_next(void);
 

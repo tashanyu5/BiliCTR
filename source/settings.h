@@ -9,7 +9,9 @@
 
 void settings_init(void);                       /* 开机读一次 */
 int  settings_get(const char *key, int def);    /* 没有该项则返回 def */
-void settings_set(const char *key, int val);    /* 更新并立即落盘 */
+void settings_set(const char *key, int val);          /* 更新并立即落盘 */
+void settings_set_deferred(const char *key, int val); /* 仅更新内存,避免播放中卡 SD 卡 I/O */
+void settings_flush(void);                            /* 将待写变更统一落盘到 SD 卡 */
 
 void settings_get_str(const char *key, char *out, size_t outlen);
 void settings_set_str(const char *key, const char *val);

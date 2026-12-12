@@ -18,6 +18,8 @@ static int s_n = 0;
 static struct { char key[KEY_MAX]; char val[STR_VAL_MAX]; } s_str[MAX_STR_ENTRIES];
 static int s_sn = 0;
 static int s_loaded = 0;
+static int s_dirty_int = 0;
+static int s_dirty_str = 0;
 
 static int find(const char *key) {
 	for (int i = 0; i < s_n; i++)
@@ -112,8 +114,24 @@ static void save(void) {
 	fclose(f);
 }
 
-void settings_set(const char *key, int val) {
-	if (!s_loaded) return;
+static void set_str_mem(const char *key, const char *val) {
+	if (!s_loaded || !key) return;
+	const char *v = val ? val : "";
+	int i = find_str(key);
+	if (i >= 0) {
+		if (!strcmp(s_str[i].val, v)) return;
+		snprintf(s_str[i].val, STR_VAL_MAX, "%s", v);
+	} else {
+		if (s_sn >= MAX_STR_ENTRIES || strlen(key) >= KEY_MAX) return;
+		snprintf(s_str[s_sn].key, KEY_MAX, "%s", key);
+		snprintf(s_str[s_sn].val, STR_VAL_MAX, "%s", v);
+		s_sn++;
+	}
+	s_dirty_str = 1;
+}
+
+void settings_set_deferred(const char *key, int val) {
+	if (!s_loaded || !key) return;
 	int i = find(key);
 	if (i >= 0) {
 		if (s_ent[i].val == val) return;
@@ -124,9 +142,28 @@ void settings_set(const char *key, int val) {
 		s_ent[s_n].val = val;
 		s_n++;
 	}
-	save();
+	s_dirty_int = 1;
 	if (!strcmp(key, "auto_next_fav"))
-		settings_set_str("auto_next_fav", val ? "1" : "0");
+		set_str_mem("auto_next_fav", val ? "1" : "0");
+}
+
+static void save_cfg(void);
+
+void settings_flush(void) {
+	if (!s_loaded) return;
+	if (s_dirty_int) {
+		save();
+		s_dirty_int = 0;
+	}
+	if (s_dirty_str) {
+		save_cfg();
+		s_dirty_str = 0;
+	}
+}
+
+void settings_set(const char *key, int val) {
+	settings_set_deferred(key, val);
+	settings_flush();
 }
 
 void settings_get_str(const char *key, char *out, size_t outlen) {
