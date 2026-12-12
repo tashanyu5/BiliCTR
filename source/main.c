@@ -66,9 +66,10 @@ static int  s_count = 0;
 static int  s_sel = 0;
 static float s_scroll = 0.0f;       /* 列表滚动偏移(显示值,像素) */
 static float s_scroll_t = 0.0f;     /* 滚动目标值:输入写这里,显示值每帧缓动跟随 */
-#define ROW_H   69.0f               /* 图文卡片行高(64px 卡片 + 5px 间距) */
-#define LIST_Y  28.0f               /* 列表区顶部(顶栏下方) */
-#define LIST_H  (240.0f - LIST_Y)
+#define ROW_H       68.0f           /* 图文卡片行高(62px 卡片 + 6px 间距, 3 张卡完整落于 240px 内) */
+#define LIST_CLIP_Y 28.0f           /* Scissor 裁剪起点(紧贴 26px 顶栏 + 1px 底边下方) */
+#define LIST_Y      32.0f           /* 首张卡片起始 Y(与顶栏底边留出 4~5px 间距, 选中粉边完整可见) */
+#define LIST_H      (240.0f - LIST_Y)
 static int  s_page = 1;
 /* 已知的最后一页(0 = 还不知道)。热门只有 22 页左右、收藏夹按实际条数,
  * 而接口不会提前告诉你 —— 只能翻到空页那一下才知道。记住它,是为了
@@ -94,7 +95,8 @@ static const MenuCardId s_menu_order[MENU_CARD_COUNT] = {
 };
 
 static ListMode s_mode = MODE_POPULAR;     /* 默认聚焦热门 */
-static int s_menu_idx = MENU_CARD_HOT;     /* 当前高亮的 6 宫格索引 (0..5) */
+static int s_menu_active = MENU_CARD_HOT;  /* 当前上屏已加载的频道索引 (0..5) */
+static int s_menu_focus  = MENU_CARD_HOT;  /* 方向键左右预选的光标索引 (0..5) */
 
 static int menu_idx_from_mode(ListMode m) {
 	switch (m) {
@@ -103,8 +105,13 @@ static int menu_idx_from_mode(ListMode m) {
 	case MODE_HISTORY:   return MENU_CARD_HIST;
 	case MODE_FAV:       return MENU_CARD_FAV;
 	case MODE_TOVIEW:    return MENU_CARD_LATER;
-	default:             return s_menu_idx;
+	default:             return s_menu_active;
 	}
+}
+
+static void sync_menu_active_and_focus(void) {
+	s_menu_active = menu_idx_from_mode(s_mode);
+	s_menu_focus  = s_menu_active;
 }
 static char s_keyword[128] = {0};
 static char s_status[192] = "";
@@ -454,9 +461,9 @@ static void draw_list(void) {
 		thumb_new_frame((d > -1.0f && d < 1.0f) ? 1 : 0);
 	}
 
-	/* 视频列表视口(y=28..240):硬件裁剪防滚动卡片穿模到顶栏圆角区域 */
+	/* 视频列表视口(Scissor y=28..240, 首卡 y=32):防滚动卡片穿模到顶栏且不裁切首卡选中上边框 */
 	if (s_count > 0) {
-		ui_clip(0.0f, LIST_Y, 400.0f, 240.0f - LIST_Y);
+		ui_clip(0.0f, LIST_CLIP_Y, 400.0f, 240.0f - LIST_CLIP_Y);
 		int first = (int)(s_scroll / ROW_H);
 		if (first < 0) first = 0;
 		float th = ui_text_height(UI_SHARP);
@@ -468,11 +475,11 @@ static void draw_list(void) {
 
 		for (int i = first; i < s_count; i++) {
 			float y = (float)(int)(LIST_Y + i * ROW_H - s_scroll);
-			if (y + 64.0f < LIST_Y) continue;
+			if (y + 62.0f < LIST_CLIP_Y) continue;
 			if (y >= 240.0f) break;
 
 			bool sel = (i == s_sel);
-			const float cx = 6.0f, cw = 388.0f, ch = 64.0f;
+			const float cx = 6.0f, cw = 388.0f, ch = 62.0f;
 			ui_draw_card(cx, y, cw, ch,
 			             sel ? col_card_hi : col_card,
 			             sel ? UI_COL_PINK : col_border,
@@ -483,8 +490,8 @@ static void draw_list(void) {
 				                   1.5f, 0.17f, UI_COL_PINK);
 			}
 
-			/* 左侧 16:9 封面(96x54, 垂直居中) + 右下角半透明时长角标 */
-			const float tx = cx + 8.0f, ty = y + 5.0f;
+			/* 左侧 16:9 封面(96x54, 垂直居中: 4+54+4=62) + 右下角半透明时长角标 */
+			const float tx = cx + 8.0f, ty = y + 4.0f;
 			const float tw = 96.0f, t_h = 54.0f;
 			const C2D_Image *im = thumb_get(i);
 			if (im) {
@@ -517,9 +524,9 @@ static void draw_list(void) {
 			const float rw = (cx + cw) - rx - 6.0f;
 			const char *l1 = "", *l2 = "";
 			get_title_2lines(i, s_list[i].title, rw, &l1, &l2);
-			ui_text_z(rx, y + 5.0f, 0.46f, UI_SHARP, col_title, l1);
+			ui_text_z(rx, y + 4.0f, 0.46f, UI_SHARP, col_title, l1);
 			if (l2[0]) {
-				ui_text_z(rx, y + 5.0f + th + 1.0f, 0.46f, UI_SHARP, col_title, l2);
+				ui_text_z(rx, y + 4.0f + th + 1.0f, 0.46f, UI_SHARP, col_title, l2);
 			}
 
 			char meta[128];
@@ -597,11 +604,16 @@ typedef struct {
 } ListActions;
 
 static void draw_menu_card(float x, float y, float w, float h, int spr,
-                           const char *label, bool active,
+                           const char *label, bool active, bool focused,
                            bool touched, float tx, float ty, bool *out_hit) {
 	if (active) {
-		/* 粉底选中卡片使用单层纯色圆角填充,确保无底部深色缝隙 */
+		/* 当前所在频道(Active):粉色实心圆角填充 */
 		ui_draw_card(x, y, w, h, UI_COL_ACCENT, 0, 0, 0.40f);
+	} else if (focused) {
+		/* 方向键预选目标(Focused != Active):2px 亮粉色圆角描边 + 微亮卡片底色 */
+		ui_draw_round_rect(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f,
+		                   UI_CARD_RADIUS + 2.0f, 0.40f, UI_COL_PINK);
+		ui_draw_round_rect(x, y, w, h, UI_CARD_RADIUS, 0.41f, UI_COL_CARD_ACTIVE);
 	} else {
 		ui_draw_card(x, y, w, h, UI_COL_CARD, UI_COL_BORDER, 0, 0.40f);
 	}
@@ -612,7 +624,7 @@ static void draw_menu_card(float x, float y, float w, float h, int spr,
 	/* 传入 tint=0 保持原图纯白前景与透明镂空 */
 	ui_draw_sprite(spr, sx, y + (h - 16.0f) * 0.5f, 0.52f, 0, 1.0f, 1.0f);
 	ui_text_z(sx + 16.0f + 6.0f, y + (h - th) * 0.5f - 1.0f, 0.55f, UI_SHARP,
-	          active ? UI_COL_WHITE : UI_COL_TEXT, label);
+	          (active || focused) ? UI_COL_WHITE : UI_COL_TEXT, label);
 	if (touched && tx >= x && tx < x + w && ty >= y && ty < y + h)
 		*out_hit = true;
 }
@@ -658,34 +670,41 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
 	if (touched && tx >= 254.0f && tx < 310.0f && ty >= 3.0f && ty < 27.0f)
 		act->refresh = true;
 
-	/* 中部 2x3 暗色圆角网格卡片(按 0..5 视觉顺序高亮与触屏同步) */
-	MenuCardId cur_card = s_menu_order[s_menu_idx];
+	/* 中部 2x3 暗色圆角网格卡片:区分当前频道(active)与方向键预选光标(focused) */
+	MenuCardId active_card = s_menu_order[s_menu_active];
+	MenuCardId focus_card  = s_menu_order[s_menu_focus];
 	bool hit = false;
 
 	draw_menu_card(10.0f, 38.0f, 145.0f, 44.0f, UI_SPR_CAT_RCMD, "推荐",
-	               cur_card == MENU_CARD_RCMD, touched, tx, ty, &hit);
-	if (hit) { act->recommend = true; s_menu_idx = MENU_CARD_RCMD; hit = false; }
+	               active_card == MENU_CARD_RCMD, focus_card == MENU_CARD_RCMD,
+	               touched, tx, ty, &hit);
+	if (hit) { act->recommend = true; s_menu_focus = MENU_CARD_RCMD; hit = false; }
 
 	draw_menu_card(165.0f, 38.0f, 145.0f, 44.0f, UI_SPR_CAT_HOT, "热门",
-	               cur_card == MENU_CARD_HOT, touched, tx, ty, &hit);
-	if (hit) { act->popular = true; s_menu_idx = MENU_CARD_HOT; hit = false; }
+	               active_card == MENU_CARD_HOT, focus_card == MENU_CARD_HOT,
+	               touched, tx, ty, &hit);
+	if (hit) { act->popular = true; s_menu_focus = MENU_CARD_HOT; hit = false; }
 
 	draw_menu_card(10.0f, 88.0f, 145.0f, 44.0f, UI_SPR_CAT_HIST, "历史",
-	               cur_card == MENU_CARD_HIST, touched, tx, ty, &hit);
-	if (hit) { act->hist = true; s_menu_idx = MENU_CARD_HIST; hit = false; }
+	               active_card == MENU_CARD_HIST, focus_card == MENU_CARD_HIST,
+	               touched, tx, ty, &hit);
+	if (hit) { act->hist = true; s_menu_focus = MENU_CARD_HIST; hit = false; }
 
 	draw_menu_card(165.0f, 88.0f, 145.0f, 44.0f, UI_SPR_CAT_FAV,
 	               s_mode == MODE_FAV ? "切换收藏夹" : "收藏",
-	               cur_card == MENU_CARD_FAV, touched, tx, ty, &hit);
-	if (hit) { act->fav = true; s_menu_idx = MENU_CARD_FAV; hit = false; }
+	               active_card == MENU_CARD_FAV, focus_card == MENU_CARD_FAV,
+	               touched, tx, ty, &hit);
+	if (hit) { act->fav = true; s_menu_focus = MENU_CARD_FAV; hit = false; }
 
 	draw_menu_card(10.0f, 138.0f, 145.0f, 44.0f, UI_SPR_CAT_SET, "设置",
-	               cur_card == MENU_CARD_SET, touched, tx, ty, &hit);
-	if (hit) { act->settings = true; s_menu_idx = MENU_CARD_SET; hit = false; }
+	               active_card == MENU_CARD_SET, focus_card == MENU_CARD_SET,
+	               touched, tx, ty, &hit);
+	if (hit) { act->settings = true; s_menu_focus = MENU_CARD_SET; hit = false; }
 
 	draw_menu_card(165.0f, 138.0f, 145.0f, 44.0f, UI_SPR_CAT_LATER, "稍后再看",
-	               cur_card == MENU_CARD_LATER, touched, tx, ty, &hit);
-	if (hit) { act->toview = true; s_menu_idx = MENU_CARD_LATER; hit = false; }
+	               active_card == MENU_CARD_LATER, focus_card == MENU_CARD_LATER,
+	               touched, tx, ty, &hit);
+	if (hit) { act->toview = true; s_menu_focus = MENU_CARD_LATER; hit = false; }
 
 	/* 状态提示行(y=188, 与上方卡片及下方按键栏均保留清晰间距) */
 	{
@@ -702,33 +721,16 @@ static void draw_bottom_list(bool touched, float tx, float ty, ListActions *act)
 		}
 	}
 
-	/* 底部老 3DS 操作提示栏(y=215, 4 组左右留白对称均分, 垂直居中无截断) */
+	/* 底部老 3DS 操作提示栏(y=215, 5 组图标复用公共 ui_draw_key_hints) */
 	{
-		static const struct { int spr; float w; const char *txt; } hints[4] = {
-			{ UI_SPR_KEY_A,    15.0f, "播放" },
-			{ UI_SPR_KEY_Y,    15.0f, "搜索" },
-			{ UI_SPR_KEY_LR,   34.0f, "翻页" },
-			{ UI_SPR_KEY_DPAD, 15.0f, "换频道" },
+		static const UiKeyHint hints[5] = {
+			{ UI_SPR_KEY_A,    15.0f, "播放",     false },
+			{ UI_SPR_KEY_Y,    15.0f, "搜索",     false },
+			{ UI_SPR_KEY_LR,   34.0f, "翻页",     false },
+			{ UI_SPR_KEY_DPAD, 15.0f, "选择频道", false },
+			{ UI_SPR_KEY_X,    15.0f, "确认",     false },
 		};
-		float th = ui_text_height(UI_SHARP);
-		float widths[4];
-		float sum_w = 0.0f;
-		for (int hi = 0; hi < 4; hi++) {
-			widths[hi] = hints[hi].w + 4.0f + ui_text_width(hints[hi].txt, UI_SHARP);
-			sum_w += widths[hi];
-		}
-		float gap = (292.0f - sum_w) / 3.0f;
-		if (gap < 6.0f) gap = 6.0f;
-		float total_span = sum_w + gap * 3.0f;
-		float bx = (320.0f - total_span) * 0.5f;
-		if (bx < 8.0f) bx = 8.0f;
-		float icon_y = 215.0f;
-		float text_y = icon_y + (15.0f - th) * 0.5f - 1.0f;
-		for (int hi = 0; hi < 4; hi++) {
-			ui_draw_sprite(hints[hi].spr, bx, icon_y, 0.55f, 0, 1.0f, 1.0f);
-			ui_text(bx + hints[hi].w + 4.0f, text_y, UI_SHARP, UI_COL_DIM, hints[hi].txt);
-			bx += widths[hi] + gap;
-		}
+		ui_draw_key_hints(hints, 5, 215.0f, 0.55f);
 	}
 }
 
@@ -1061,7 +1063,7 @@ static void enter_fav_picker(void) {
 	if (r != 0 && s_job_cancelled) {
 		set_status("", "fav folders cancelled");
 		s_busy[0] = 0;
-		s_menu_idx = menu_idx_from_mode(s_mode);
+		sync_menu_active_and_focus();
 		if (!net_is_shutting_down()) coin3d_init();
 	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
 		return;
@@ -1070,7 +1072,7 @@ static void enter_fav_picker(void) {
 		snprintf(s_busy, sizeof(s_busy),
 		         r != 0 ? "收藏夹加载失败:%s" : "暂无可用收藏夹",
 		         bili_last_error());
-		s_menu_idx = menu_idx_from_mode(s_mode);
+		sync_menu_active_and_focus();
 		if (!net_is_shutting_down()) coin3d_init();
 	if (s_count > 0 && !net_is_shutting_down()) thumb_start(s_list, s_count);
 		return;
@@ -1694,7 +1696,7 @@ int main(void) {
 			}
 			if (kDown & KEY_B) {
 				s_in_fav_pick = false;
-				s_menu_idx = menu_idx_from_mode(s_mode);
+				sync_menu_active_and_focus();
 				continue;
 			}
 			if (!ui_console_active() && s_fav_nfolders > 0) {
@@ -1730,7 +1732,7 @@ int main(void) {
 				         s_fav_folders[pick].title);
 				s_in_fav_pick = false;
 				s_mode = MODE_FAV;
-				s_menu_idx = menu_idx_from_mode(s_mode);
+				sync_menu_active_and_focus();
 				s_page = 1;
 				load_list();
 			}
@@ -1744,7 +1746,7 @@ int main(void) {
 			} else if (s_mode != MODE_RECOMMEND) {
 				/* 从搜索/热门/历史(含失败)返回默认的推荐页 */
 				s_mode = MODE_RECOMMEND;
-				s_menu_idx = menu_idx_from_mode(s_mode);
+				sync_menu_active_and_focus();
 				s_page = 1;
 				load_list();
 			}
@@ -1812,32 +1814,61 @@ int main(void) {
 		if (!s_in_settings && !ui_console_active() &&
 		    ((kDown & (KEY_DLEFT | KEY_DRIGHT)) ||
 		     ((kDown & KEY_SELECT) && !(hidKeysHeld() & KEY_START)))) {
-			/* 老 3DS 方向键左右 / SELECT:按 6 宫格视觉顺序 0..5 首尾循环 */
+			/* 方向键左右:仅移动 6 宫格预选光标(0..5 循环),不发起网络请求或跳页 */
 			if (kDown & KEY_DLEFT)
-				s_menu_idx = (s_menu_idx + MENU_CARD_COUNT - 1) % MENU_CARD_COUNT;
+				s_menu_focus = (s_menu_focus + MENU_CARD_COUNT - 1) % MENU_CARD_COUNT;
 			else
-				s_menu_idx = (s_menu_idx + 1) % MENU_CARD_COUNT;
-
-			switch (s_menu_order[s_menu_idx]) {
+				s_menu_focus = (s_menu_focus + 1) % MENU_CARD_COUNT;
+		}
+		if (!s_in_settings && !ui_console_active() && (kDown & KEY_X)) {
+			/* X 键:确认切换到当前预选的频道或进入子页面 */
+			switch (s_menu_order[s_menu_focus]) {
 			case MENU_CARD_RCMD:
-				s_mode = MODE_RECOMMEND; s_page = 1; load_list();
-				break;
-			case MENU_CARD_HOT:
-				s_mode = MODE_POPULAR; s_page = 1; load_list();
-				break;
-			case MENU_CARD_HIST:
-				if (bili_logged_in()) { s_mode = MODE_HISTORY; s_page = 1; load_list(); }
-				break;
-			case MENU_CARD_FAV:
-				if (bili_logged_in() && s_fav_media_id != 0) {
-					s_mode = MODE_FAV; s_page = 1; load_list();
+				if (s_mode != MODE_RECOMMEND) {
+					s_mode = MODE_RECOMMEND; s_page = 1;
+					sync_menu_active_and_focus();
+					load_list();
+				} else {
+					sync_menu_active_and_focus();
 				}
 				break;
+			case MENU_CARD_HOT:
+				if (s_mode != MODE_POPULAR) {
+					s_mode = MODE_POPULAR; s_page = 1;
+					sync_menu_active_and_focus();
+					load_list();
+				} else {
+					sync_menu_active_and_focus();
+				}
+				break;
+			case MENU_CARD_HIST:
+				if (!bili_logged_in()) do_login();
+				if (bili_logged_in() && s_mode != MODE_HISTORY) {
+					s_mode = MODE_HISTORY; s_page = 1;
+					sync_menu_active_and_focus();
+					load_list();
+				} else {
+					sync_menu_active_and_focus();
+				}
+				break;
+			case MENU_CARD_FAV:
+				if (!bili_logged_in()) do_login();
+				if (bili_logged_in()) enter_fav_picker();
+				else sync_menu_active_and_focus();
+				break;
 			case MENU_CARD_SET:
-				/* 仅高亮设置卡片,不立即跳入设置子页,避免截断左右循环;按 A 进入 */
+				s_in_settings = true;
+				ui_list_reset();
 				break;
 			case MENU_CARD_LATER:
-				if (bili_logged_in()) { s_mode = MODE_TOVIEW; s_page = 1; load_list(); }
+				if (!bili_logged_in()) do_login();
+				if (bili_logged_in() && s_mode != MODE_TOVIEW) {
+					s_mode = MODE_TOVIEW; s_page = 1;
+					sync_menu_active_and_focus();
+					load_list();
+				} else {
+					sync_menu_active_and_focus();
+				}
 				break;
 			default:
 				break;
@@ -1845,20 +1876,7 @@ int main(void) {
 		}
 		if (!s_in_settings && (kDown & KEY_Y)) do_search();
 		if (!s_in_settings && (kDown & KEY_A)) {
-			MenuCardId cur_card = s_menu_order[s_menu_idx];
-			if (cur_card == MENU_CARD_SET) {
-				s_in_settings = true;
-				ui_list_reset();
-			} else if (cur_card == MENU_CARD_FAV && s_mode != MODE_FAV) {
-				if (!bili_logged_in()) do_login();
-				if (bili_logged_in()) enter_fav_picker();
-			} else if (cur_card == MENU_CARD_HIST && s_mode != MODE_HISTORY) {
-				if (!bili_logged_in()) do_login();
-				if (bili_logged_in()) { s_mode = MODE_HISTORY; s_page = 1; load_list(); }
-			} else if (cur_card == MENU_CARD_LATER && s_mode != MODE_TOVIEW) {
-				if (!bili_logged_in()) do_login();
-				if (bili_logged_in()) { s_mode = MODE_TOVIEW; s_page = 1; load_list(); }
-			} else if (!net_has_relay()) {
+			if (!net_has_relay()) {
 				show_relay_guide_modal(true);
 			} else if (s_count == 0) {   /* 列表为空(如启动时没网):A = 重试 */
 				printf("retrying...\n");
@@ -1939,35 +1957,39 @@ int main(void) {
 		if (s_want_login) { s_want_login = false; do_login(); }
 		if (act.settings) { s_in_settings = true; ui_list_reset(); }
 		if (act.popular) {
-			s_menu_idx = menu_idx_from_mode(s_mode);
-			if (s_mode != MODE_POPULAR) { s_mode = MODE_POPULAR; s_page = 1; load_list(); }
+			if (s_mode != MODE_POPULAR) { s_mode = MODE_POPULAR; s_page = 1; sync_menu_active_and_focus(); load_list(); }
+			else sync_menu_active_and_focus();
 		}
 		if (act.recommend) {
-			s_menu_idx = menu_idx_from_mode(s_mode);
-			if (s_mode != MODE_RECOMMEND) { s_mode = MODE_RECOMMEND; s_page = 1; load_list(); }
+			if (s_mode != MODE_RECOMMEND) { s_mode = MODE_RECOMMEND; s_page = 1; sync_menu_active_and_focus(); load_list(); }
+			else sync_menu_active_and_focus();
 		}
 		if (act.hist) {
 			if (!bili_logged_in()) do_login();
 			if (bili_logged_in()) {
 				s_mode = MODE_HISTORY;
 				s_page = 1;
+				sync_menu_active_and_focus();
 				load_list();
+			} else {
+				sync_menu_active_and_focus();
 			}
-			s_menu_idx = menu_idx_from_mode(s_mode);
 		}
 		if (act.fav) {
 			if (!bili_logged_in()) do_login();
 			if (bili_logged_in()) enter_fav_picker();
-			else s_menu_idx = menu_idx_from_mode(s_mode);
+			else sync_menu_active_and_focus();
 		}
 		if (act.toview) {
 			if (!bili_logged_in()) do_login();
 			if (bili_logged_in()) {
 				s_mode = MODE_TOVIEW;
 				s_page = 1;
+				sync_menu_active_and_focus();
 				load_list();
+			} else {
+				sync_menu_active_and_focus();
 			}
-			s_menu_idx = menu_idx_from_mode(s_mode);
 		}
 		if (act.login) {
 			do_login();

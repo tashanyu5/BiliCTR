@@ -109,6 +109,7 @@ static void atlas_init(void) {
 	atlas_sub_init(UI_SPR_KEY_DPAD,  97, 54, 15, 15);
 	atlas_sub_init(UI_SPR_SEEK_NORM,  2, 80, 18, 16);
 	atlas_sub_init(UI_SPR_SEEK_ACT,  24, 80, 18, 16);
+	atlas_sub_init(UI_SPR_KEY_B,     46, 80, 15, 15);
 	s_atlas_ok = true;
 }
 
@@ -960,6 +961,57 @@ void ui_draw_sprite(int spr_id, float x, float y, float z, uint32_t tint, float 
 		C2D_DrawImageAt(img, floorf(x + 0.5f), floorf(y + 0.5f), z, &it, sx, sy);
 	} else {
 		C2D_DrawImageAt(img, floorf(x + 0.5f), floorf(y + 0.5f), z, NULL, sx, sy);
+	}
+}
+
+/* 公共 320px 底部按键提示栏(无堆分配、无 IPC,主菜单下屏与播放页共用) */
+void ui_draw_key_hints(const UiKeyHint *hints, int count, float y, float z) {
+	if (!hints || count <= 0) return;
+	if (count > 6) count = 6;
+	const float icon_gap = (count >= 5) ? 2.5f : 4.0f;
+	const float max_span = (count >= 5) ? 310.0f : 296.0f;
+	const float min_gap  = (count >= 5) ? 3.5f : 6.0f;
+	static const float scales[3] = { UI_SHARP, 0.44f, 0.40f };
+	float sc = UI_SHARP;
+	float widths[6];
+	float sum_w = 0.0f;
+	for (int si = 0; si < 3; si++) {
+		sc = scales[si];
+		sum_w = 0.0f;
+		for (int i = 0; i < count; i++) {
+			const char *lbl = hints[i].label ? hints[i].label : "";
+			widths[i] = hints[i].spr_w + icon_gap + ui_text_width(lbl, sc);
+			sum_w += widths[i];
+		}
+		if (sum_w + min_gap * (float)(count - 1) <= max_span || count < 5)
+			break;
+	}
+	float th = ui_text_height(sc);
+	float gap = (count > 1) ? ((max_span - sum_w) / (float)(count - 1)) : 0.0f;
+	if (gap < 2.0f) gap = 2.0f;
+	if (count < 5 && gap < min_gap) gap = min_gap;
+	float total_span = sum_w + gap * (float)(count - 1);
+	float bx = (320.0f - total_span) * 0.5f;
+	if (bx < 4.0f) bx = 4.0f;
+	float text_y = y + (15.0f - th) * 0.5f - 0.5f;
+	const u32 col_dis = C2D_Color32(0x60, 0x64, 0x74, 0xFF);
+	for (int i = 0; i < count; i++) {
+		int sid = hints[i].spr_id;
+		if (s_atlas_ok && sid >= 0 && sid < UI_SPR_COUNT) {
+			C2D_Image img = { &s_atlas_tex, &s_atlas_subs[sid] };
+			if (hints[i].disabled) {
+				C2D_ImageTint it;
+				C2D_AlphaImageTint(&it, 0.35f);
+				C2D_DrawImageAt(img, floorf(bx + 0.5f), floorf(y + 0.5f), z, &it, 1.0f, 1.0f);
+			} else {
+				C2D_DrawImageAt(img, floorf(bx + 0.5f), floorf(y + 0.5f), z, NULL, 1.0f, 1.0f);
+			}
+		}
+		if (hints[i].label && hints[i].label[0]) {
+			ui_text_z(bx + hints[i].spr_w + icon_gap, text_y, z, sc,
+			          hints[i].disabled ? col_dis : UI_COL_DIM, hints[i].label);
+		}
+		bx += widths[i] + gap;
 	}
 }
 

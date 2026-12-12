@@ -174,6 +174,7 @@ enum UiSpriteId {
 	UI_SPR_CAT_SET,
 	UI_SPR_CAT_LATER,
 	UI_SPR_KEY_A,
+	UI_SPR_KEY_B,
 	UI_SPR_KEY_Y,
 	UI_SPR_KEY_X,
 	UI_SPR_KEY_LR,
@@ -183,7 +184,15 @@ enum UiSpriteId {
 	UI_SPR_COUNT
 };
 
+typedef struct {
+	int         spr_id;    /* UI_SPR_KEY_* 精灵 ID */
+	float       spr_w;     /* 精灵像素宽度(如 15.0f / 34.0f) */
+	const char *label;     /* 紧随其后的提示文案 */
+	bool        disabled;  /* true = 灰显禁用状态(低透明图标 + 灰字) */
+} UiKeyHint;
+
 void ui_draw_sprite(int spr_id, float x, float y, float z, uint32_t tint, float sx, float sy);
+void ui_draw_key_hints(const UiKeyHint *hints, int count, float y, float z);
 void ui_draw_card(float x, float y, float w, float h, uint32_t bg, uint32_t border, uint32_t bottom_edge, float z);
 
 #endif

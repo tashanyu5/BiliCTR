@@ -36,6 +36,7 @@ SPRITES = [
     ("UI_SPR_KEY_DPAD",  97,  54, 15, 15),
     ("UI_SPR_SEEK_NORM",  2,  80, 18, 16),
     ("UI_SPR_SEEK_ACT",  24,  80, 18, 16),
+    ("UI_SPR_KEY_B",     46,  80, 15, 15),
 ]
 
 FONT_5X7 = {
@@ -47,6 +48,15 @@ FONT_5X7 = {
         "11111",
         "10001",
         "10001",
+    ],
+    "B": [
+        "11110",
+        "10001",
+        "10001",
+        "11110",
+        "10001",
+        "10001",
+        "11110",
     ],
     "Y": [
         "10001",
@@ -283,15 +293,46 @@ def draw_key_lr(img):
     draw_glyph_5x7(px, ox + 25, oy + 4, "R", cap_fg)
 
 
-def draw_key_dpad(img):
-    # 15x15 at (97, 54): symmetric light-gray #8D93A5 cross
-    ox, oy = 97, 54
+def draw_key_dpad(img, ox=97, oy=54, highlight="lr"):
+    # 15x15 D-pad with configurable directional highlight ("lr", "ud", "all", "none")
+    # Default "lr" highlights left/right arms in Bilibili Pink (#FB7299 -> RGBA4444 #FF7799)
+    # with crisp white (#FFFFFF) inward/outward triangular arrows, while keeping up/down
+    # arms & center in low-saturation dark gray (#555566 / #444455).
     d = ImageDraw.Draw(img)
-    fill = (0x8D, 0x93, 0xA5, 255)
-    center = (0x5E, 0x64, 0x74, 255)
-    d.rectangle([ox + 5, oy + 1, ox + 9, oy + 13], fill=fill)
-    d.rectangle([ox + 1, oy + 5, ox + 13, oy + 9], fill=fill)
-    d.rectangle([ox + 6, oy + 6, ox + 8, oy + 8], fill=center)
+    px = img.load()
+    col_dim = (0x55, 0x55, 0x66, 255)
+    col_center = (0x44, 0x44, 0x55, 255)
+    col_hi = (0xFB, 0x72, 0x99, 255)
+    col_arrow = (0xFF, 0xFF, 0xFF, 255)
+
+    ud_col = col_hi if highlight in ("ud", "all") else col_dim
+    lr_col = col_hi if highlight in ("lr", "all") else col_dim
+
+    # Up & Down arms (dx=5..9, dy=1..4 & 10..13) + muted center block (dx=5..9, dy=5..9)
+    d.rectangle([ox + 5, oy + 1, ox + 9, oy + 4], fill=ud_col)
+    d.rectangle([ox + 5, oy + 10, ox + 9, oy + 13], fill=ud_col)
+    d.rectangle([ox + 5, oy + 5, ox + 9, oy + 9], fill=col_dim)
+    d.rectangle([ox + 6, oy + 6, ox + 8, oy + 8], fill=col_center)
+
+    # Left & Right arms (dx=0..4 & 10..14, dy=5..9)
+    d.rectangle([ox + 0, oy + 5, ox + 4, oy + 9], fill=lr_col)
+    d.rectangle([ox + 10, oy + 5, ox + 14, oy + 9], fill=lr_col)
+
+    # Crisp 3px-tall white directional arrows inside highlighted arms (1:1 pixel aligned)
+    if highlight in ("lr", "all"):
+        # Left "<" arrow
+        for dx, dy in ((1, 7), (2, 6), (2, 7), (2, 8)):
+            px[ox + dx, oy + dy] = col_arrow
+        # Right ">" arrow (exact mirror)
+        for dx, dy in ((13, 7), (12, 6), (12, 7), (12, 8)):
+            px[ox + dx, oy + dy] = col_arrow
+    if highlight in ("ud", "all"):
+        # Up "^" arrow
+        for dx, dy in ((7, 2), (6, 3), (7, 3), (8, 3)):
+            px[ox + dx, oy + dy] = col_arrow
+        # Down "v" arrow
+        for dx, dy in ((7, 12), (6, 11), (7, 11), (8, 11)):
+            px[ox + dx, oy + dy] = col_arrow
 
 
 def draw_seek_frames(img, root):
@@ -427,12 +468,28 @@ def verify_header_with_gpu_uv(header_path):
     assert y_top_w > y_bot_w, f"UI_SPR_KEY_Y appears upside down! top_w={y_top_w}, bot_w={y_bot_w}"
 
     # Assertion 4: Circle symmetry at top (dy=0, y=54) and bottom (dy=14, y=68)
-    for kname in ("UI_SPR_KEY_A", "UI_SPR_KEY_Y"):
+    for kname in ("UI_SPR_KEY_A", "UI_SPR_KEY_B", "UI_SPR_KEY_Y", "UI_SPR_KEY_X"):
         g = grids[kname]
         top_cnt = sum(1 for (_, _, _, a) in g[0] if a > 200)
         bot_cnt = sum(1 for (_, _, _, a) in g[14] if a > 200)
         print(f"  [Circle Symmetry {kname}] y=54 px={top_cnt}, y=68 px={bot_cnt} -> {'PASS' if top_cnt == bot_cnt and top_cnt > 0 else 'FAIL'}")
         assert top_cnt > 0 and top_cnt == bot_cnt, f"{kname} circle asymmetric/clipped: top={top_cnt}, bot={bot_cnt}"
+
+    # Assertion 5: UI_SPR_KEY_DPAD left/right highlight + up/down muted + exact L/R symmetry
+    dg = grids["UI_SPR_KEY_DPAD"]
+    l_arm = dg[7][0]
+    r_arm = dg[7][14]
+    u_arm = dg[2][7]
+    d_arm = dg[12][7]
+    l_arr = dg[7][1]
+    r_arr = dg[7][13]
+    assert l_arm == r_arm and l_arm[0] >= 240 and l_arm[1] <= 130 and l_arm[3] == 255, f"DPAD L/R arm not pink: L={l_arm} R={r_arm}"
+    assert u_arm == d_arm and u_arm[0] <= 100 and u_arm[3] == 255, f"DPAD U/D arm not muted gray: U={u_arm} D={d_arm}"
+    assert l_arr == r_arr == (255, 255, 255, 255), f"DPAD L/R arrow not crisp white: L={l_arr} R={r_arr}"
+    for dy in range(15):
+        for dx in range(15):
+            assert dg[dy][dx] == dg[dy][14 - dx], f"DPAD not L/R symmetric at ({dx},{dy})"
+    print("  [DPAD LR Highlight & Symmetry] L/R=pink+white-arrow, U/D=muted-gray -> PASS")
 
     print("ALL SELF-CHECK ASSERTIONS PASSED!")
 
@@ -452,11 +509,12 @@ def main():
 
     draw_key_circle(img, 2, 54, (0xF2, 0x5D, 0x8E, 255), "A", (255, 255, 255, 255))
     draw_key_circle(img, 21, 54, (0x47, 0xC9, 0x6B, 255), "Y", (255, 255, 255, 255))
-    draw_key_circle(img, 40, 54, (0xF6, 0xC3, 0x43, 255), "X", (0x18, 0x18, 0x20, 255))
+    draw_key_circle(img, 40, 54, (0x00, 0xA1, 0xD6, 255), "X", (255, 255, 255, 255))
     draw_key_lr(img)
     draw_key_dpad(img)
 
     draw_seek_frames(img, root)
+    draw_key_circle(img, 46, 80, (0xE8, 0x9B, 0x2D, 255), "B", (255, 255, 255, 255))
 
     vals = encode_pica200_rgba4(img)
     assert len(vals) == ATLAS_W * ATLAS_H

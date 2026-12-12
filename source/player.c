@@ -3919,7 +3919,16 @@ static int player_play_inner(const char *url, const char *title) {
 					if (s_meta_aid && comment_count() == 0 && !comment_loading())
 						comment_load_async(s_meta_aid, 1);
 				}
-				ui_text(10, 208, UI_SHARP, UI_COL_DIM, "A 暂停  B 返回  左右 ±10s  X 下一分集");
+				{
+					bool has_next_ep = (s_pg_n > 1 && s_pg_cur + 1 < s_pg_n) || s_has_playlist;
+					const UiKeyHint hints[4] = {
+						{ UI_SPR_KEY_A,    15.0f, p->pause ? "播放" : "暂停", false },
+						{ UI_SPR_KEY_B,    15.0f, "返回",                    false },
+						{ UI_SPR_KEY_DPAD, 15.0f, "±10s",                   false },
+						{ UI_SPR_KEY_X,    15.0f, "下一分集",                !has_next_ep },
+					};
+					ui_draw_key_hints(hints, 4, 212.0f, 0.55f);
+				}
 			}
 			ui_end();
 
